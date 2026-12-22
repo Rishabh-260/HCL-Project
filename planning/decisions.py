@@ -1,31 +1,16 @@
-"""Compare timing, incremental costs and residual demand. No action is executed."""
-
-from dataclasses import dataclass
+"""Compare lead times, costs and unmet demand without executing any action."""
+from collections import namedtuple
 from datetime import timedelta
+from planning.evidence import deadline, priority, terms, unique_term
 
-from .evidence import deadline, priority, terms, unique_term
-
-
-@dataclass(frozen=True)
-class Option:
-    name: str
-    status: str
-    timing: str
-    cost: str
-    outcome: str
-    verify: str
-
+Option = namedtuple("Option", "name status timing cost outcome verify")
 
 def fmt(day):
     return day.strftime("%d %b")
 
-
 def residual(plan):
-    text = f"{plan.total:,} unmet"
-    if plan.order:
-        text += f" · {plan.missed_order:,} priority"
-    return text
-
+    priority_gap = f" · {plan.missed_order:,} priority" if plan.order else ""
+    return f"{plan.total:,} unmet{priority_gap}"
 
 def status(plan, revised, eta, target):
     if eta > target:
@@ -36,7 +21,6 @@ def status(plan, revised, eta, target):
         return "Too late for gap"
     return "Partial" if revised.total else "Conditional"
 
-
 def transfer(case, cases, snapshot, target):
     plan = case.active
     rules = terms(case.docs, r"transfers normally require (\w+) calendar days")
@@ -46,7 +30,6 @@ def transfer(case, cases, snapshot, target):
         reason = "Include a donor with usable stock and orders." if not donors else "Verify transit rules."
         return Option("Internal transfer", "Unresolved", "Arrival unverified", "Freight unknown", residual(plan), reason)
 
-    # All routes use the same lead time and reserve. A site with unmet demand has a minimum of zero.
     donor = max(donors, key=lambda c: c.active.minimum)
     capacity = max(0, donor.active.minimum - (snapshot.reserve or 0))
     qty = min(capacity, plan.total)
@@ -66,7 +49,6 @@ def transfer(case, cases, snapshot, target):
     outcome = f"If {qty:,} sent · {residual(revised)}" if qty else residual(plan)
     return Option("Internal transfer", feasibility, timing, "Freight unknown", outcome, checks)
 
-
 def backup_cost(receipts, product, vendor, premium, units):
     standard = [p for p in receipts if p.key[0] == product and p.supplier != vendor
                 and p.price and p.actual and p.status.startswith("delivered")]
@@ -77,7 +59,6 @@ def backup_cost(receipts, product, vendor, premium, units):
     extra = normal * premium / 100
     return (f"{units:,} units · ₹{normal:,.2f} standard → ₹{normal + extra:,.2f} "
             f"(+₹{extra:,.2f}, {premium}% over {po.id})")
-
 
 def backup(case, snapshot, target):
     plan = case.active
@@ -101,20 +82,16 @@ def backup(case, snapshot, target):
     if early <= target < late:
         timing += " · late bound misses deadline"
     best = plan.with_delivery(early, plan.total)
-    outcome = residual(plan)
-    if plan.total:
-        worst = plan.with_delivery(late, plan.total)
-        outcome = f"Early · {residual(best)} / late · {residual(worst)}"
+    worst = plan.with_delivery(late, plan.total)
+    outcome = f"Early · {residual(best)} / late · {residual(worst)}" if plan.total else residual(plan)
     return Option(f"Backup · {vendor}", status(plan, best, early, target), timing, cost, outcome, checks)
-
 
 def compare(case, cases, snapshot):
     plan = case.active
     if not plan:
         return (), "Verify closing stock and order history before assessing coverage."
     memo = priority(case.docs)
-    order_day = plan.order.due if plan.order else None
-    target = order_day or deadline(case.docs) or snapshot.days[-1]
+    target = plan.order.due if plan.order else deadline(case.docs) or snapshot.days[-1]
     move = transfer(case, cases, snapshot, target)
     buy = backup(case, snapshot, target)
     timing = f"First gap {fmt(plan.first.date)}" if plan.first else f"Through {fmt(snapshot.days[-1])}"
@@ -125,12 +102,12 @@ def compare(case, cases, snapshot):
                       "Agree allocation or a revised date with the account team. Changes need approval.")
 
     if plan.missed_order:
-        action = f"Escalate {plan.missed_order:,} priority units at risk on {fmt(order_day)}. Confirm recovery now."
+        action = f"Escalate {plan.missed_order:,} priority units at risk on {fmt(target)}. Confirm recovery now."
     elif plan.total:
         action = f"Escalate the {plan.total:,}-unit gap. Verify supply before {fmt(plan.first.date)}."
     elif plan.breach:
         action = f"Review the reserve before {fmt(plan.breach.date)}. Forecast demand is covered."
-    elif memo and not order_day:
+    elif memo and not plan.order:
         action = "Confirm the priority quantity, site and due date. Monitor orders and verify usable stock."
     else:
         action = "Monitor orders and usable stock daily. No extra supply is indicated."

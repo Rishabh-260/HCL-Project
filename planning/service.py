@@ -1,108 +1,138 @@
-"""Coordinate one snapshot and compare options only after projecting all sites."""
+"""Coordinate the same snapshot across forecasts, receipts and decisions.
 
+Run the examples with python -m doctest planning/service.py.
+
+>>> from planning.data import BOOK, read_book
+>>> from planning.evidence import initial_scope
+>>> data = read_book(BOOK.read_bytes())
+>>> snap = Snapshot(data, initial_scope(data))
+>>> base = analyze(snap)
+>>> base.affected, base.earliest
+(0, None)
+>>> [c.active.days[-1].closing for c in base.cases]
+[100, 1662]
+>>> order = Commitment(("P101", "WH-WEST"), snap.days[5], 200)
+>>> case = analyze(snap, Scenario(order=order)).cases[0]
+>>> case.active.total, case.alternative.total, case.active.missed_order
+(100, 58, 16)
+>>> case.supply_comparison["early"].total
+0
+>>> case.baseline == base.cases[0].active
+True
+>>> case.active.with_delivery(snap.days[6], 100).missed_order
+16
+"""
+from collections import Counter, namedtuple
 from dataclasses import dataclass, replace
-
+from datetime import date, timedelta
 import pandas as pd
+from planning.data import Dataset
+from planning.decisions import compare
+from planning.evidence import applicable, priority, review
+from planning.forecast import Forecast, Projection, backtest, forecast, project, scores
 
-from .decisions import Option, compare
-from .evidence import applicable, priority
-from .forecast import Forecast, backtest, forecast, scores
-from .inventory import Projection, project
-from .model import Document, Key, Scenario, Snapshot
-from .supply import Review, arrivals, review
-
-SUPPLY_MODES = ("confirmed", "promise", "early", "late")
-
+MODES = {"confirmed": "Confirmed only", "promise": "PO promises", "early": "Delay · early bound", "late": "Delay · late bound"}
 
 @dataclass(frozen=True)
+class Commitment:
+    key: tuple
+    due: date
+    quantity: int
+    treatment: str = "additional"
+
+@dataclass(frozen=True)
+class Scenario:
+    supply: str = "confirmed"
+    order: Commitment | None = None
+
+@dataclass(frozen=True)
+class Snapshot:
+    data: Dataset
+    scope: tuple
+    reserve: int | None = None
+
+    def __post_init__(self):
+        if not self.scope or len(set(self.scope)) != len(self.scope) or not set(self.scope) <= self.data.history.keys():
+            raise ValueError("Select distinct, known product and warehouse pairs.")
+        if self.reserve is not None and self.reserve < 0:
+            raise ValueError("A reserve must be non-negative.")
+
+    @property
+    def cutoff(self):
+        return self.data.cutoff
+
+    @property
+    def days(self):
+        return tuple(self.cutoff + timedelta(days=i) for i in range(1, 8))
+
+@dataclass
 class Case:
-    key: Key
+    key: tuple
+    docs: tuple
+    reviews: tuple
     forecast: Forecast
-    docs: tuple[Document, ...]
-    reviews: tuple[Review, ...]
     evaluation: list
-    supply_comparison: dict[str, Projection]
     blocked: str = ""
     baseline: Projection | None = None
     active: Projection | None = None
     alternative: Projection | None = None
-    options: tuple[Option, ...] = ()
+    supply_comparison: dict | None = None
+    options: tuple = ()
     recommendation: str = ""
 
+    def rank(self):
+        p = self.active
+        if not p:
+            return (4, self.key)
+        if p.first:
+            return (0 if p.missed_order else 1, p.first.date, -p.total, self.key)
+        if p.breach:
+            return (2, p.breach.date, -p.breach.buffer_gap, self.key)
+        return (3, not bool(priority(self.docs)), p.minimum, self.key)
 
-@dataclass(frozen=True)
-class Result:
-    snapshot: Snapshot
-    scenario: Scenario
-    cases: tuple[Case, ...]
-    evaluation: list
+Result = namedtuple("Result", "snapshot scenario cases earliest affected evaluation")
 
-    @property
-    def earliest(self):
-        dates = (c.active.first.date for c in self.cases if c.active and c.active.first)
-        return min(dates, default=None)
-
-    @property
-    def affected(self):
-        return sum(c.active.total for c in self.cases if c.active)
-
-
-def rank(case):
-    p = case.active
-    if p is None:
-        return (4, case.key)
-    if p.first:
-        return (0 if p.missed_order else 1, p.first.date, -p.total, case.key)
-    if p.breach:
-        return (2, p.breach.date, -p.breach.buffer_gap, case.key)
-    return (3, not bool(priority(case.docs)), p.minimum, case.key)
-
-
-def plan_case(snapshot, scenario, key):
-    frame = snapshot.data.history[key]
-    fc = forecast(frame, snapshot.cutoff)
-    docs = applicable(snapshot.data, key)
-    orders = (p for p in snapshot.data.receipts if p.key == key)
-    reviews = tuple(filter(None, (review(p, snapshot.cutoff, docs, scenario.supply) for p in orders)))
-    evaluation = backtest(frame, snapshot.cutoff)
-    stock = frame.Closing_Stock.get(snapshot.cutoff)
-    reasons = []
-    if not fc.days:
-        reasons.append("Fewer than four observed order days this week.")
+def plan_case(snap, scenario, key):
+    frame = snap.data.history[key]
+    docs = applicable(snap.data, key)
+    orders = (p for p in snap.data.receipts if p.key == key)
+    reviews = tuple(r for po in orders if (r := review(po, snap.cutoff, docs, scenario.supply)))
+    case = Case(key, docs, reviews, forecast(frame, snap.cutoff), backtest(frame, snap.cutoff))
+    stock = frame.Closing_Stock.get(snap.cutoff)
+    if not case.forecast.days:
+        case.blocked = "Fewer than four observed order days. "
     if pd.isna(stock):
-        reasons.append("No usable close at cutoff.")
-    if reasons:
-        return Case(key, fc, docs, reviews, evaluation, {}, blocked=" ".join(reasons))
+        case.blocked += "No usable close at cutoff."
+    if case.blocked:
+        return case
 
-    request = scenario.order if scenario.order and scenario.order.key == key else None
-    days = snapshot.days
-    schedules = {mode: arrivals(reviews, mode) for mode in SUPPLY_MODES}
-    plans = {mode: project(days, int(stock), fc.days, supply, snapshot.reserve, request)
-             for mode, supply in schedules.items()}
-    baseline = plans["confirmed"]
-    if request or snapshot.reserve is not None:
-        baseline = project(days, int(stock), fc.days, schedules["confirmed"])
-    alternative = None
-    if request:
-        other = "additional" if request.treatment == "included" else "included"
-        alternative = project(days, int(stock), fc.days, schedules[scenario.supply],
-                              snapshot.reserve, replace(request, treatment=other))
-    return Case(key, fc, docs, reviews, evaluation, plans, baseline=baseline,
-                active=plans[scenario.supply], alternative=alternative)
+    schedules = {mode: Counter() for mode in MODES}
+    for item in reviews:
+        for mode, day in item.dates.items():
+            schedules[mode][day] += item.po.remaining
+    order = scenario.order if scenario.order and scenario.order.key == key else None
+    inputs = snap.days, int(stock), case.forecast.days
+    case.supply_comparison = {m: project(*inputs, arrivals, snap.reserve, order) for m, arrivals in schedules.items()}
+    case.baseline = case.supply_comparison["confirmed"]
+    if order or snap.reserve is not None:
+        case.baseline = project(*inputs, schedules["confirmed"])
+    case.active = case.supply_comparison[scenario.supply]
+    if order:
+        other = "additional" if order.treatment == "included" else "included"
+        case.alternative = project(*inputs, schedules[scenario.supply], snap.reserve, replace(order, treatment=other))
+    return case
 
-
-def analyze(snapshot: Snapshot, scenario=Scenario()) -> Result:
+def analyze(snapshot, scenario=Scenario()):
     order = scenario.order
+    if scenario.supply not in MODES:
+        raise ValueError("Unknown supply scenario.")
     if order and (order.key not in snapshot.scope or order.due not in snapshot.days
                   or order.quantity <= 0 or order.treatment not in {"included", "additional"}):
-        raise ValueError("Specify one positive priority quantity within the selected scope and horizon.")
-    if scenario.supply not in SUPPLY_MODES:
-        raise ValueError("Unknown receipt scenario.")
-
-    cases = sorted((plan_case(snapshot, scenario, key) for key in snapshot.scope), key=rank)
-    finished = []
+        raise ValueError("Specify a valid priority order in scope and within the seven-day horizon.")
+    cases = sorted((plan_case(snapshot, scenario, key) for key in snapshot.scope), key=Case.rank)
     for case in cases:
-        options, action = compare(case, cases, snapshot)
-        finished.append(replace(case, options=options, recommendation=action))
+        case.options, case.recommendation = compare(case, cases, snapshot)
+    plans = [c.active for c in cases if c.active]
+    first = min((p.first.date for p in plans if p.first), default=None)
     evaluation = scores([row for c in cases for row in c.evaluation])
-    return Result(snapshot, scenario, tuple(finished), evaluation)
+    return Result(snapshot, scenario, tuple(cases), first, sum(p.total for p in plans), evaluation)

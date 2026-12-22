@@ -4,7 +4,6 @@ gatherUsageStats = false
 [server]
 address = "127.0.0.1"
 headless = true
-maxUploadSize = 15
 
 [theme]
 base = "light"

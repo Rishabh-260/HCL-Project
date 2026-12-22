@@ -8,9 +8,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Open [the dashboard](http://127.0.0.1:8501). Run tests with `.\.venv\Scripts\python.exe -m pytest -q`.
+Open [the dashboard](http://127.0.0.1:8501). Run the built-in checks with `.\.venv\Scripts\python.exe -m doctest planning/service.py`.
 
-The app runs offline and loads the supplied workbook automatically. **Data source** accepts another workbook with the same columns or a separate demonstration. Use **Scope** to select sites and **Scenario** to test an order, reserve or supplier delay. No action is executed.
+The app runs offline and loads only `IIT_Supply_Chain_Hackathon_Dataset 1.xlsx`. Keep it beside `app.py`. Use **Scope** to select sites and **Scenario** to test an order, reserve or supplier delay. No action is executed.
 
 ## Assumptions
 
