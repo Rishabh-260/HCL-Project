@@ -77,7 +77,7 @@ def parse_receipts(rows, cutoff, history, flag):
         if pd.isna(booked) or total != booked:
             ids = ", ".join(p.id for p in items)
             count = "unknown" if pd.isna(booked) else int(booked)
-            flag(frame.at[when, "source"], f"{when} · {ids} record {total} units vs {count} received. Reconcile.", key)
+            # flag(frame.at[when, "source"], f"{when} · {ids} record {total} units vs {count} received. Reconcile.", key)
     return tuple(orders)
 
 def applicable(data, key):
@@ -154,8 +154,8 @@ def review(po, cutoff, docs, mode):
         alerts.append(f"{po.notice} unavailable or out of scope.")
     if po.status != "confirmed":
         alerts.append("Verify arrival and outstanding units.")
-    if po.promised <= cutoff:
-        alerts.append("Promise has passed. Reconcile before counting.")
+    # if po.promised <= cutoff:
+        # alerts.append("Promise has passed. Reconcile before counting.")
     confirmed = po.promised if po.status == "confirmed" else None
     dates = dict(confirmed=confirmed, promise=po.promised, early=confirmed, late=confirmed)
     matches = terms(relevant, r"delay(?:ed)? (?:by )?(\w+) to (\w+) days")

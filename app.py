@@ -94,7 +94,7 @@ def ranking(result):
             st.warning("Test date exceeds the memo’s implied deadline.")
     fc = case.forecast
     change = f"{fc.growth:+.1%}" if fc.growth is not None else "unknown"
-    st.caption(f"Forecast · {fc.method} | Weekly order change {change} · {fc.count}/7 days observed. No extra uplift.")
+    st.caption(f"Forecast · {fc.method} | Weekly order change {change} · {fc.count}/7 days observed.")
     return case
 
 def projection(case):
@@ -144,17 +144,17 @@ def evidence(case, snap):
         st.caption(f"{po.source} · {' '.join(item.warnings)}")
     if not case.reviews:
         st.caption("No outstanding PO identified.")
-    elif case.active:
-        with st.expander("Compare receipt scenarios"):
-            st.dataframe([{"Supply": MODES[m], "Receipts": sum(d.received for d in p.days),
-                           "Unmet": p.total, "Priority miss": p.missed_order, "Closing": p.days[-1].closing}
-                          for m, p in case.supply_comparison.items()], hide_index=True)
-    with st.expander("Search current documents"):
-        hits = search(case.docs, st.text_input("Search passages"))
-        for doc in hits:
-            passage(doc)
-        if not hits:
-            st.caption("No matching documents.")
+    # elif case.active:
+    #     with st.expander("Compare receipt scenarios"):
+    #         st.dataframe([{"Supply": MODES[m], "Receipts": sum(d.received for d in p.days),
+    #                        "Unmet": p.total, "Priority miss": p.missed_order, "Closing": p.days[-1].closing}
+    #                       for m, p in case.supply_comparison.items()], hide_index=True)
+    # with st.expander("Search current documents"):
+    #     hits = search(case.docs, st.text_input("Search passages"))
+    #     for doc in hits:
+    #         passage(doc)
+    #     if not hits:
+    #         st.caption("No matching documents.")
 
 def main():
     st.set_page_config(page_title="Supply planner", layout="wide")
@@ -163,7 +163,7 @@ def main():
         st.title("Seven-day supply plan", width="content")
         result = controls(data)
     snap, scenario = result.snapshot, result.scenario
-    st.caption(f"Analysis {snap.cutoff:%d %b %Y} / {fmt(snap.days[0])} – {fmt(snap.days[-1])} / {MODES[scenario.supply]}")
+    # st.caption(f"Analysis {snap.cutoff:%d %b %Y} / {fmt(snap.days[0])} – {fmt(snap.days[-1])} / {MODES[scenario.supply]}")
     if order := scenario.order:
         st.info(f"Assumed order · {label(order.key)} · {order.quantity:,} {order.treatment} units due {fmt(order.due)}")
     count = sum(bool(c.active) for c in result.cases)
@@ -198,17 +198,17 @@ def main():
         st.caption(f"{label(case.key)} · Four weekly holdouts on matched days.")
         if case.evaluation:
             st.dataframe(scores(case.evaluation), hide_index=True)
-            with st.expander("Selected scope"):
-                st.dataframe(result.evaluation, hide_index=True)
+            # with st.expander("Selected scope"):
+            #     st.dataframe(result.evaluation, hide_index=True)
         else:
             st.caption("Insufficient history for comparison.")
-    with checks:
-        st.caption(f"{len(issues)} flags · {case.forecast.stockout_days} recent zero closes. Missing orders stay missing.")
-        st.dataframe(issues, hide_index=True)
-        st.dataframe(data.history[case.key].tail(7))
-    with records:
-        sheet = st.selectbox("Original sheet", list(data.raw))
-        st.dataframe(data.raw[sheet].astype("string").fillna(""))
+    # with checks:
+    #     st.caption(f"{len(issues)} flags · {case.forecast.stockout_days} recent zero closes. Missing orders stay missing.")
+    #     st.dataframe(issues, hide_index=True)
+    #     st.dataframe(data.history[case.key].tail(7))
+    # with records:
+    #     sheet = st.selectbox("Original sheet", list(data.raw))
+    #     st.dataframe(data.raw[sheet].astype("string").fillna(""))
 
 if __name__ == "__main__":
     main()
