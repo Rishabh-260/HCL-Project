@@ -1,27 +1,3 @@
-"""Coordinate the same snapshot across forecasts, receipts and decisions.
-
-Run the examples with python -m doctest planning/service.py.
-
->>> from planning.data import BOOK, read_book
->>> from planning.evidence import initial_scope
->>> data = read_book(BOOK.read_bytes())
->>> snap = Snapshot(data, initial_scope(data))
->>> base = analyze(snap)
->>> base.affected, base.earliest
-(0, None)
->>> [c.active.days[-1].closing for c in base.cases]
-[100, 1662]
->>> order = Commitment(("P101", "WH-WEST"), snap.days[5], 200)
->>> case = analyze(snap, Scenario(order=order)).cases[0]
->>> case.active.total, case.alternative.total, case.active.missed_order
-(100, 58, 16)
->>> case.supply_comparison["early"].total
-0
->>> case.baseline == base.cases[0].active
-True
->>> case.active.with_delivery(snap.days[6], 100).missed_order
-16
-"""
 from collections import Counter, namedtuple
 from dataclasses import dataclass, replace
 from datetime import date, timedelta

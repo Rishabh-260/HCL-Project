@@ -94,7 +94,7 @@ def ranking(result):
             st.warning("Test date exceeds the memo’s implied deadline.")
     fc = case.forecast
     change = f"{fc.growth:+.1%}" if fc.growth is not None else "unknown"
-    st.caption(f"Weekly order change {change} · {fc.count}/7 days observed. No extra uplift.")
+    st.caption(f"Forecast · {fc.method} | Weekly order change {change} · {fc.count}/7 days observed. No extra uplift.")
     return case
 
 def projection(case):

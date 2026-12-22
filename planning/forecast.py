@@ -1,11 +1,11 @@
-"""Seven-day order forecast, rolling evaluation and daily stock balances."""
 from collections import namedtuple
 from dataclasses import dataclass
 from datetime import timedelta
 import pandas as pd
+from lightgbm import LGBMRegressor
 from sklearn.metrics import mean_absolute_error
 
-Forecast = namedtuple("Forecast", "days count previous_count growth flagged stockout_days")
+Forecast = namedtuple("Forecast", "days count previous_count growth flagged stockout_days method")
 Day = namedtuple("Day", "date opening received forecast priority demand closing unmet priority_miss buffer_gap")
 
 def orders(frame, end, length):
@@ -15,9 +15,36 @@ def orders(frame, end, length):
 def level(series):
     if series.count() < len(series) / 2:
         return ()
-    # Round cumulative totals so a complete week retains its exact order count.
     mean = series.mean()
     return tuple(round(mean * (i + 1)) - round(mean * i) for i in range(7))
+
+def lightgbm_forecast(frame, cutoff):
+    dates = pd.date_range(min(frame.index, default=cutoff), cutoff + timedelta(days=7)).date
+    demand = pd.to_numeric(frame.Customer_Orders.reindex(dates), errors="coerce")
+    demand.loc[demand.index > cutoff] = float("nan")
+    recent = demand.rolling(7, min_periods=4).mean()
+    longer = demand.rolling(28, min_periods=14).mean()
+    weekday = pd.DatetimeIndex(dates).dayofweek
+    lag_week = demand.shift(7)
+
+    # Each row predicts one horizon using only orders available at its forecast origin.
+    blocks, future = [], []
+    for horizon in range(1, 8):
+        rows = pd.DataFrame({
+            "horizon": horizon, "weekday": weekday, "last_weekday": lag_week,
+            "recent_mean": recent.shift(horizon), "monthly_mean": longer.shift(horizon),
+            "last_order": demand.shift(horizon), "orders": demand,
+        })
+        blocks.append(rows.loc[:cutoff])
+        future.append(rows.loc[[cutoff + timedelta(days=horizon)]])
+    training = pd.concat(blocks).dropna(subset=["orders", "recent_mean"])
+    if training.index.nunique() < 28:
+        return ()
+    features = training.columns.drop("orders")
+    model = LGBMRegressor(n_estimators=80, learning_rate=0.05, num_leaves=7,
+                          min_child_samples=20, n_jobs=1, random_state=0, verbosity=-1)
+    model.fit(training[features], training.orders)
+    return tuple(max(0, round(value)) for value in model.predict(pd.concat(future)[features]))
 
 def forecast(frame, cutoff):
     history = orders(frame, cutoff, 14)
@@ -27,7 +54,11 @@ def forecast(frame, cutoff):
         growth = current.mean() / prior.mean() - 1
     recent = frame.reindex(current.index)
     surge = recent.notes.str.contains("surge", case=False, na=False).any()
-    return Forecast(level(current), current.count(), prior.count(), growth, surge, recent.Closing_Stock.eq(0).sum())
+    baseline = level(current)
+    predicted = lightgbm_forecast(frame, cutoff) if baseline else ()
+    method = "LightGBM" if predicted else "7-day mean" if baseline else "Unavailable"
+    return Forecast(predicted or baseline, current.count(), prior.count(), growth,
+                    surge, recent.Closing_Stock.eq(0).sum(), method)
 
 def backtest(frame, cutoff):
     rows = []
@@ -38,20 +69,28 @@ def backtest(frame, cutoff):
         fast, slow = level(recent), level(history)
         if not fast or not slow:
             continue
+        predicted = lightgbm_forecast(frame, origin)
         actual = orders(frame, origin + timedelta(days=7), 7)
         for i, (when, value) in enumerate(actual.items()):
             if pd.notna(value) and pd.notna(recent.iloc[i]):
                 rows.append({"Origin": origin, "Day": when, "Orders": int(value),
-                             "7-day mean": fast[i], "28-day mean": slow[i], "Last weekday": int(recent.iloc[i])})
+                             "LightGBM": predicted[i] if predicted else None,
+                             "7-day mean": fast[i], "28-day mean": slow[i],
+                             "Last weekday": int(recent.iloc[i])})
     return rows
 
 def scores(rows):
     if not rows:
         return []
     df = pd.DataFrame(rows)
+    if df.LightGBM.notna().any():
+        df = df.dropna(subset=["LightGBM"])
+        methods = ["LightGBM"]
+    else:
+        methods = []
     total = df.Orders.sum()
     metrics = []
-    for model in ["7-day mean", "28-day mean", "Last weekday"]:
+    for model in methods + ["7-day mean", "28-day mean", "Last weekday"]:
         diff = df[model] - df.Orders
         wape = f"{100 * diff.abs().sum() / total:.1f}%" if total else "—"
         metrics.append({"Method": model, "Days": len(df), "MAE": round(mean_absolute_error(df.Orders, df[model]), 2),
