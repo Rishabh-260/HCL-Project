@@ -27,7 +27,6 @@ def lightgbm_forecast(frame, cutoff):
     weekday = pd.DatetimeIndex(dates).dayofweek
     lag_week = demand.shift(7)
 
-    # Each row predicts one horizon using only orders available at its forecast origin.
     blocks, future = [], []
     for horizon in range(1, 8):
         rows = pd.DataFrame({
@@ -57,8 +56,7 @@ def forecast(frame, cutoff):
     baseline = level(current)
     predicted = lightgbm_forecast(frame, cutoff) if baseline else ()
     method = "LightGBM" if predicted else "7-day mean" if baseline else "Unavailable"
-    return Forecast(predicted or baseline, current.count(), prior.count(), growth,
-                    surge, recent.Closing_Stock.eq(0).sum(), method)
+    return Forecast(predicted or baseline, current.count(), prior.count(), growth, surge, recent.Closing_Stock.eq(0).sum(), method)
 
 def backtest(frame, cutoff):
     rows = []

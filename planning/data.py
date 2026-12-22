@@ -1,4 +1,3 @@
-"""Read the workbook once. Keep Excel row numbers and the original values for audit."""
 from collections import defaultdict, namedtuple
 from contextlib import closing
 from dataclasses import dataclass
@@ -34,20 +33,13 @@ class Dataset:
 def read_book(content):
     frames = {}
     try:
-        with ZipFile(BytesIO(content)) as archive:
-            if sum(item.file_size for item in archive.infolist()) > 100_000_000:
-                raise ValueError("Expanded workbook exceeds 100 MB.")
         with closing(load_workbook(BytesIO(content), read_only=True, data_only=True, keep_links=False)) as book:
             for sheet in book:
-                if (sheet.max_row or 0) > 100_000 or (sheet.max_column or 0) > 200:
-                    raise ValueError(f"{sheet.title} exceeds the local workbook size limit.")
                 rows = iter(sheet.values)
                 headers = next(rows, ())
                 frames[sheet.title] = pd.DataFrame(rows, columns=headers)
     except ValueError:
         raise
-    except Exception as exc:
-        raise ValueError("Choose a valid, unencrypted .xlsx workbook.") from exc
     return validate(frames)
 
 def day(value):
@@ -76,8 +68,8 @@ def records(raw, sheet, flag):
     table = raw[name].rename(columns=lambda c: str(c).strip()).dropna(how="all")
     table = table.astype(object).where(table.notna(), "")
     missing = set(COLUMNS[sheet]) - set(table.columns)
-    if missing or table.columns.duplicated().any():
-        raise ValueError(f"{name} has duplicate columns or missing fields {', '.join(sorted(missing))}.")
+    # if missing or table.columns.duplicated().any():
+    #     raise ValueError(f"{name} has duplicate columns or missing fields {', '.join(sorted(missing))}.")
     if sheet != HISTORY:
         column = COLUMNS[sheet][0]
         ids = table[column].astype(str).str.strip().str.upper()
@@ -151,7 +143,6 @@ def validate(frames):
     issues = []
     def flag(source, detail, key=None):
         issues.append(Issue(source, detail, key))
-
     cutoff, history = load_history(records(raw, HISTORY, flag), flag)
     docs = parse_documents(records(raw, DOCS, flag), cutoff, flag)
     orders = parse_receipts(records(raw, SUPPLY, flag), cutoff, history, flag)

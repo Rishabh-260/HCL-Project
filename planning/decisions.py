@@ -1,4 +1,3 @@
-"""Compare lead times, costs and unmet demand without executing any action."""
 from collections import namedtuple
 from datetime import timedelta
 from planning.evidence import deadline, priority, terms, unique_term

@@ -1,4 +1,3 @@
-"""Validate supplier evidence and match current documents to each case."""
 import re
 from collections import defaultdict, namedtuple
 from dataclasses import dataclass
@@ -129,7 +128,6 @@ WORDS = "one two three four five six seven eight nine ten eleven twelve".split()
 NUM = {word: n for n, word in enumerate(WORDS, 1)}
 
 def terms(docs, pattern):
-    """Read explicit numbers only from recognized policy phrases."""
     matches = []
     for doc in docs:
         for match in re.finditer(pattern, doc.body.lower()):
